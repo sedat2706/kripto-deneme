@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Kripto Borsası – oyun</title>
+<style>
+:root{--bg:#101a2b;--card:#19263c;--line:#2b3b58;--tx:#eef3fb;--mu:#93a4c0;--up:#27c59a;--dn:#f0617a;--ac:#f5c451}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px system-ui,sans-serif;font-variant-numeric:tabular-nums;padding:env(safe-area-inset-top) 12px calc(76px + env(safe-area-inset-bottom))}
+header{display:flex;justify-content:space-between;align-items:center;padding:12px 0}
+h1{font-size:18px;margin:0}small,.mu{color:var(--mu)}
+.fake{background:var(--ac);color:#101a2b;border-radius:6px;padding:6px 10px;font-weight:700;font-size:13px;text-align:center}
+button,input{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--tx);padding:11px}
+input{width:100%;margin:5px 0}button{cursor:pointer}
+.row{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.row>*:last-child{text-align:right}
+.up{color:var(--up)}.dn{color:var(--dn)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0}
+.on{border-color:var(--ac);color:var(--ac)}
+canvas{width:100%;height:220px;display:block}
+.big{font-size:28px;font-weight:700}
+nav{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(5,1fr);gap:4px;background:var(--bg);border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+</style></head><body>
+<header><h1 style="display:flex;align-items:center;gap:8px"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="13" fill="#f5c451"/><path d="M7 18l5-6 4 3 5-7" fill="none" stroke="#101a2b" stroke-width="3"/></svg>Kripto Borsası <small style="font-size:12px;font-weight:400">oyun</small></h1><small id="st">Bağlanıyor…</small></header>
+<main id="m"></main>
+<nav><button data-t="market">Piyasa</button><button data-t="trade">Al / Sat</button><button data-t="fut">Vadeli</button><button data-t="conv">Çevir</button><button data-t="wallet">Cüzdan</button></nav>
+<script>
+const API='https://data-api.binance.vision/api/v3/';
+let COINS=[],Q='';
+const FEE=.001, KEY='kripto-200000';
+let S={cash:200000,added:200000,pos:{},orders:[],log:[],fut:[],fav:[],pin:''};
+try{Object.assign(S,JSON.parse(localStorage.getItem(KEY))||{})}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+let P={},tab='market',cur='BTC',side='buy',type='market',tf='15m',K=[];
+const $=id=>document.getElementById(id);
+const f=(n,d)=>Number(n).toLocaleString('tr-TR',{maximumFractionDigits:d??(Math.abs(n)>=100?2:Math.abs(n)>=1?4:8)});
+const num=v=>parseFloat(String(v).replace(',','.'));
+
+async function get(u){
+ for(const h of [API,'https://api.binance.com/api/v3/']){
+  try{const r=await fetch(h+u);if(r.ok)return await r.json()}catch(e){}
+ }
+ throw 0;
+}
+let TRY=0;
+const tl=n=>TRY?'₺'+f(n*TRY,n*TRY>=1?2:8):'';
+async function tick(){
+ try{
+  const d=await get('ticker/24hr?type=MINI');
+  const t=d.find(x=>x.symbol==='USDTTRY');if(t)TRY=+t.lastPrice;
+  const u=d.filter(x=>x.symbol.endsWith('USDT')&&x.count>0).sort((a,b)=>b.quoteVolume-a.quoteVolume);
+  P={};u.forEach(x=>P[x.symbol.slice(0,-4)]={p:+x.lastPrice,c:(x.lastPrice/x.openPrice-1)*100});
+  COINS=u.map(x=>x.symbol.slice(0,-4));
+  match();
+  if(tab==='trade'){const c=cur,t=tf,k=await get(`klines?symbol=${c}USDT&interval=${t}&limit=50`);if(c===cur&&t===tf)K=k;const b=await get(`depth?symbol=${c}USDT&limit=5`);if(c===cur)BOOK=b}
+  $('st').textContent='Canlı fiyat';$('st').className='up';
+ }catch(e){$('st').textContent='Bağlantı yok, tekrar deneniyor';$('st').className='dn'}
+ paint();
+}
+function fill(c,s,qty,price){
+ const p=S.pos[c]||(S.pos[c]={q:0,cost:0,lock:0});
+ if(s==='buy'){p.q+=qty;p.cost+=qty*price*(1+FEE)}
+ else{const avg=p.cost/p.q;p.q-=qty;p.cost-=avg*qty;S.cash+=qty*price*(1-FEE)}
+ if(p.q<1e-10&&!p.lock)delete S.pos[c];
+ S.log.unshift({c,s,qty,price,t:Date.now()});S.log.length=Math.min(S.log.length,50);
+}
+function match(){
+ S.orders=S.orders.filter(o=>{
+  const x=P[o.c];if(!x)return true;
+  if(o.s==='buy'?x.p>o.price:x.p<o.price)return true;
+  if(o.s==='sell')S.pos[o.c].lock-=o.qty;
+  fill(o.c,o.s,o.qty,o.price);return false;
+ });save();
+}
+function order(){
+ const x=P[cur];if(!x)return msg('Fiyat henüz gelmedi');
+ const price=type==='market'?x.p:num($('pr').value), a=num($('am').value);
+ if(!(price>0)||!(a>0))return msg('Geçerli bir sayı gir');
+ const p=S.pos[cur];let qty;
+ if(side==='buy'){
+  if(a>S.cash+1e-8)return msg('Bakiyen yetmiyor');
+  qty=a/(price*(1+FEE));S.cash-=a;
+ }else{
+  const free=p?p.q-p.lock:0;
+  if(a>free+1e-10)return msg('Elinde bu kadar '+cur+' yok');
+  qty=Math.min(a,free);
+ }
+ if(type==='market')fill(cur,side,qty,price);
+ else{
+  if(side==='sell')p.lock+=qty;
+  S.orders.push({c:cur,s:side,qty,price});
+ }
+ save();$('am').value='';msg(type==='market'?'İşlem tamam':'Emir verildi');paint();
+}
+function cancel(i){
+ const o=S.orders.splice(i,1)[0];
+ if(o.s==='buy')S.cash+=o.qty*o.price*(1+FEE);else S.pos[o.c].lock-=o.qty;
+ save();paint();
+}
+function max(){const p=S.pos[cur];$('am').value=side==='buy'?Math.floor(S.cash*100)/100:(p?p.q-p.lock:0)}
+function msg(t){$('msg').textContent=t}
+function go(t,c){tab=t;if(c){cur=c;K=[];BOOK=null}build();tick()}
+
+function build(){
+ document.querySelectorAll('nav button').forEach(b=>b.className=b.dataset.t===tab?'on':'');
+ const m=$('m');
+ if(tab==='trade'){
+  m.innerHTML=`<div class="row"><b>${cur}/USDT</b><span id="hp"></span></div>
+  <div class="two" style="grid-template-columns:repeat(4,1fr)">${['1m','15m','1h','1d'].map(t=>`<button class="${t===tf?'on':''}" onclick="tf='${t}';go('trade')">${t}</button>`).join('')}</div>
+  <canvas id="cv"></canvas>
+  <div class="two"><button id="bb" onclick="side='buy';build();paint()">Al</button><button id="sb" onclick="side='sell';build();paint()">Sat</button></div>
+  <div class="two"><button class="${type==='market'?'on':''}" onclick="type='market';build();paint()">Piyasa emri</button><button class="${type==='limit'?'on':''}" onclick="type='limit';build();paint()">Limit emri</button></div>
+  ${type==='limit'?`<input id="pr" inputmode="decimal" placeholder="Fiyat (USDT)" value="${P[cur]?P[cur].p:''}">`:''}
+  <input id="am" inputmode="decimal" placeholder="${side==='buy'?'Harcanacak USDT':'Satılacak '+cur+' miktarı'}">
+  <div class="row"><span id="av" class="mu"></span><button onclick="max()">Tümü</button></div>
+  <div class="two" style="grid-template-columns:1fr"><button style="background:var(--${side==='buy'?'up':'dn'});color:#101a2b;font-weight:700" onclick="order()">${cur} ${side==='buy'?'al':'sat'}</button></div>
+  <div id="msg"></div><div id="ord"></div><div id="book"></div>`;
+  $(side==='buy'?'bb':'sb').className='on';
+ }else m.innerHTML=(tab==='market'?`<input placeholder="Coin ara (örn. BTC)" value="${Q}" oninput="Q=this.value.trim().toUpperCase();paint()">`:'')+'<div id="list"></div>';
+}
+function paint(){
+ if(tab==='market'){
+  $('list').innerHTML=COINS.filter(c=>c.includes(Q)).sort((a,b)=>S.fav.includes(b)-S.fav.includes(a)).map(c=>{const x=P[c];return `<div class="row" onclick="go('trade','${c}')"><b><span onclick="event.stopPropagation();fav('${c}')" style="color:var(--ac);padding-right:8px">${S.fav.includes(c)?'★':'☆'}</span>${c}<small>/USDT</small></b><span>${x?'$'+f(x.p):'…'}<br>${x?tl(x.p):''}<br><small class="${x&&x.c<0?'dn':'up'}">${x?'%'+f(x.c,2):''}</small></span></div>`}).join('')||'<p class="mu">'+(COINS.length?'Bu adda coin bulunamadı.':'Coinler yükleniyor…')+'</p>';
+ }else if(tab==='wallet'){
+  let total=S.cash,rows='';S.fut.forEach(o=>total+=Math.max(0,o.m+pnl(o)));
+  S.orders.forEach(o=>{if(o.s==='buy')total+=o.qty*o.price*(1+FEE)});
+  for(const c in S.pos){const p=S.pos[c],v=p.q*(P[c]?P[c].p:p.cost/p.q),k=v-p.cost;total+=v;
+   rows+=`<div class="row" onclick="go('trade','${c}')"><span><b>${c}</b><br><small>${f(p.q)}</small></span><span>$${f(v,2)}<br>${tl(v)}<br><small class="${k<0?'dn':'up'}">${f(k,2)}</small></span></div>`}
+  const k=total-S.added;
+  $('list').innerHTML=`<p class="mu">Toplam varlık</p><div class="big">$${f(total,2)}</div><div class="big">${tl(total)}</div>
+  <p class="${k<0?'dn':'up'}">Kâr / zarar: ${f(k,2)}</p><p>Boştaki bakiye: $${f(S.cash,2)}<br>${tl(S.cash)}</p>${rows}<h3>İşlem geçmişi</h3>
+  ${S.log.map(l=>`<div class="row"><span class="${l.s==='buy'?'up':'dn'}">${l.s==='buy'?'Alış':'Satış'} ${l.c}<br><small>${new Date(l.t).toLocaleString('tr-TR')}</small></span><span>${f(l.qty)}<br><small>${f(l.price)}</small></span></div>`).join('')||'<p class="mu">Henüz işlem yok. Piyasadan bir coin seç.</p>'}`;
+ }else{
+  const x=P[cur],p=S.pos[cur];
+  $('hp').innerHTML=x?`$${f(x.p)} / ${tl(x.p)} <small class="${x.c<0?'dn':'up'}">%${f(x.c,2)}</small>`:'…';
+  $('av').textContent='Kullanılabilir: '+(side==='buy'?f(S.cash,2)+' USDT':f(p?p.q-p.lock:0)+' '+cur);
+  $('ord').innerHTML=S.orders.map((o,i)=>`<div class="row"><span>${o.s==='buy'?'Alış':'Satış'} ${o.c}<br><small>${f(o.qty)} @ ${f(o.price)}</small></span><button onclick="cancel(${i})">İptal</button></div>`).join('');
+  draw();
+ }
+}
+function draw(){
+ const cv=$('cv'),W=cv.width=cv.clientWidth*2,H=cv.height=440,g=cv.getContext('2d');
+ if(!K.length)return;
+ const hi=Math.max(...K.map(k=>+k[2])),lo=Math.min(...K.map(k=>+k[3])),y=v=>10+(hi-v)/(hi-lo||1)*(H-20),w=W/K.length;
+ K.forEach((k,i)=>{const o=+k[1],c=+k[4],x=i*w;g.fillStyle=c>=o?'#27c59a':'#f0617a';
+  g.fillRect(x+w/2-1,y(+k[2]),2,y(+k[3])-y(+k[2]));
+  g.fillRect(x+2,y(Math.max(o,c)),w-4,Math.max(2,Math.abs(y(o)-y(c))))});
+}
+
+let BOOK=null,dir=1,fc='BTC';
+function fav(c){S.fav=S.fav.includes(c)?S.fav.filter(x=>x!==c):[...S.fav,c];save();paint()}
+function pnl(o){const x=P[o.c];return x?(x.p-o.entry)*o.qty*o.d:0}
+const liq=o=>o.entry*(1-o.d*(1/o.lev-.005));
+function closeF(i,dead){const o=S.fut.splice(i,1)[0];if(!dead)S.cash+=Math.max(0,o.m+pnl(o)-o.qty*P[o.c].p*.0005);save();paint()}
+function openF(){
+ fc=$('fc').value.trim().toUpperCase();const x=P[fc],m=num($('fm').value),lev=+$('lv').value,tp=num($('tp').value)||0,sl=num($('sl').value)||0;
+ if(!x)return msg('Coin bulunamadı');
+ if(!(m>0))return msg('Teminat gir');
+ const cost=m+m*lev*.0005;
+ if(cost>S.cash)return msg('Bakiyen yetmiyor (ücret dahil)');
+ if(tp&&(tp-x.p)*dir<=0)return msg('Kâr al fiyatı yanlış tarafta');
+ if(sl&&(x.p-sl)*dir<=0)return msg('Zarar durdur fiyatı yanlış tarafta');
+ S.cash-=cost;S.fut.push({c:fc,d:dir,m,lev,entry:x.p,qty:m*lev/x.p,tp,sl});save();msg('Pozisyon açıldı');paint();
+}
+const _match=match;
+match=function(){
+ for(let i=S.fut.length-1;i>=0;i--){const o=S.fut[i],x=P[o.c];if(!x)continue;
+  if((x.p-liq(o))*o.d<=0)closeF(i,true);
+  else if((o.tp&&(x.p-o.tp)*o.d>=0)||(o.sl&&(o.sl-x.p)*o.d>=0))closeF(i)}
+ _match();
+};
+function conv(){
+ const a=$('cf').value.trim().toUpperCase(),b=$('ct').value.trim().toUpperCase(),n=num($('cn').value),u=c=>c==='USDT';
+ if(a===b||(!u(a)&&!P[a])||(!u(b)&&!P[b]))return msg('Coin adlarını kontrol et');
+ const have=u(a)?S.cash:S.pos[a]?S.pos[a].q-S.pos[a].lock:0;
+ if(!(n>0)||n>have+1e-10)return msg('Elindeki miktar: '+f(have));
+ let usd=n;
+ if(!u(a)){fill(a,'sell',Math.min(n,have),P[a].p);usd=n*P[a].p*(1-FEE)}
+ if(!u(b)){S.cash-=usd;fill(b,'buy',usd/(P[b].p*(1+FEE)),P[b].p)}
+ save();$('cn').value='';msg('Çevrildi');
+}
+const list=id=>`<datalist id="${id}"><option>USDT</option>${COINS.map(c=>`<option>${c}</option>`).join('')}</datalist>`;
+const _build=build,_paint=paint;
+build=function(){
+ _build();
+ if(tab==='fut'){$('m').innerHTML=`<p id="fp"></p><input id="fc" list="cl" value="${fc}" onchange="fc=this.value.trim().toUpperCase();paint()">${list('cl')}
+  <div class="two"><button id="lg" onclick="side2(1)">Long (yükselir)</button><button id="sh" onclick="side2(-1)">Short (düşer)</button></div>
+  <label>Kaldıraç: <b id="lt">10x</b><input id="lv" type="range" min="1" max="125" value="10" oninput="$('lt').textContent=this.value+'x'"></label>
+  <input id="fm" inputmode="decimal" placeholder="Teminat (USDT)"><div class="two"><input id="tp" inputmode="decimal" placeholder="Kâr al fiyatı"><input id="sl" inputmode="decimal" placeholder="Zarar durdur"></div>
+  <button style="width:100%" onclick="openF()">Pozisyon aç</button><div id="msg"></div><h3>Açık pozisyonlar</h3><div id="fl"></div>`;side2(dir)}
+ if(tab==='conv')$('m').innerHTML=`<h3>Coin çevir</h3><input id="cf" list="cl" value="USDT" placeholder="Neyi">${list('cl')}<input id="ct" list="cl" value="BTC" placeholder="Neye"><input id="cn" inputmode="decimal" placeholder="Miktar"><button style="width:100%" onclick="conv()">Çevir</button><div id="msg"></div>`;
+};
+function side2(d){dir=d;$('lg').className=d>0?'on':'';$('sh').className=d<0?'on':''}
+paint=function(){
+ if(tab==='conv')return;
+ if(tab==='fut'){const x=P[fc];$('fp').textContent=x?`${fc}: $${f(x.p)} / ${tl(x.p)}`:'…';
+  $('fl').innerHTML=S.fut.map((o,i)=>{const k=pnl(o);return `<div class="row"><span><b>${o.c}</b> ${o.d>0?'Long':'Short'} ${o.lev}x<br><small>Giriş ${f(o.entry)}, tasfiye ${f(liq(o))}</small><br><span class="${k<0?'dn':'up'}">$${f(k,2)} / ${tl(k)}</span></span><button onclick="closeF(${i})">Kapat</button></div>`}).join('')||'<p class="mu">Açık pozisyon yok.</p>';return}
+ _paint();
+ if(tab==='trade'&&BOOK){const row=(a,c)=>`<div class="row ${c}"><span>${f(+a[0])}</span><span>${f(+a[1])}</span></div>`;
+  $('book').innerHTML='<h3>Emir defteri</h3>'+BOOK.asks.slice().reverse().map(a=>row(a,'dn')).join('')+BOOK.bids.map(a=>row(a,'up')).join('')}
+};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.t));
+build();paint();
+(async function loop(){await tick();setTimeout(loop,8000)})();
+</script></body></html>
